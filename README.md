@@ -91,7 +91,7 @@ Next, configure your environment variables. In the **repository root**, copy `.e
 OPENAI_API_KEY=your_openai_api_key_here
 
 # Optional — every one of these has a working default.
-SECURELIFE_DB_PATH=/absolute/path/to/SecureLife_claims.db   # default: repo root
+# SECURELIFE_DB_PATH=/abs/path/SecureLife_claims.db         # default: repo root
 MCP_ENDPOINT_URL=http://127.0.0.1:8765/mcp                  # where the client looks
 HOST=127.0.0.1                                              # what the server binds
 PORT=8765

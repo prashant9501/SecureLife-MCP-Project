@@ -7,6 +7,8 @@ Two things here are deliberate and easy to undo by accident:
    FILE's location — not from the current working directory. systemd sets its own
    WorkingDirectory, so a relative path couples the code to the unit file: change one and the
    server raises FileNotFoundError at import, from a process whose output nobody is watching.
+   Unset, empty, and unedited-placeholder values all fall back to that default rather than
+   crashing; a real path that does not exist still raises. See resolve_database_path().
 
 2. Every query opens its own connection. A single module-level connection shared across
    requests is not merely untidy — measured against this server, ten concurrent writes on one
@@ -17,19 +19,87 @@ Two things here are deliberate and easy to undo by accident:
 """
 import os
 import sqlite3
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 # 1. Database location — environment first, then a path relative to the repository root.
 REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATABASE_PATH = os.path.join(REPOSITORY_ROOT, "SecureLife_claims.db")
-DATABASE_PATH = os.path.abspath(os.environ.get("SECURELIFE_DB_PATH") or DEFAULT_DATABASE_PATH)
 
-if not os.path.exists(DATABASE_PATH):
+# Substrings that appear only in an unedited template value. `.env.example` ships
+# SECURELIFE_DB_PATH commented out, but a copied-and-uncommented placeholder is by far the
+# most common way this server fails to boot — a crash loop at import, with the real database
+# sitting in the repository root the whole time. Deliberately narrow: no real deployment
+# path contains any of these.
+PLACEHOLDER_PATH_MARKERS = ("/absolute/path/to/", "/path/to/", "<", ">")
+
+
+def looks_like_placeholder(candidate_path):
+    """Return True when a SECURELIFE_DB_PATH value is an unedited template placeholder.
+
+    Args:
+        candidate_path: the raw value read from the environment.
+
+    Returns:
+        bool: True if the value is a template stand-in rather than a real path.
+    """
+    normalized_path = candidate_path.replace("\\", "/").lower()
+    return any(marker in normalized_path for marker in PLACEHOLDER_PATH_MARKERS)
+
+
+def resolve_database_path():
+    """Return the absolute path of the claims database, or explain why there isn't one.
+
+    Resolution order:
+        1. SECURELIFE_DB_PATH, when it holds a real, non-placeholder path.
+        2. SecureLife_claims.db in the repository root — resolved from THIS FILE's location,
+           never from the working directory, so systemd's WorkingDirectory cannot break it.
+
+    Unset, empty, and placeholder values all fall through to (2): each of them means "nobody
+    chose a path", and the shipped database is right there. A value naming a real path that
+    does not exist is a different thing — somebody chose that path deliberately — so it
+    raises rather than quietly serving the repository copy instead. Same rule as `mode=rw`
+    below: never answer from data nobody asked for.
+
+    Returns:
+        str: an absolute path to a file that exists.
+
+    Raises:
+        FileNotFoundError: when the configured path is missing, or when nothing is configured
+            and the repository-root default is missing too.
+    """
+    configured_path = (os.environ.get("SECURELIFE_DB_PATH") or "").strip()
+
+    if configured_path and not looks_like_placeholder(configured_path):
+        chosen_path = os.path.abspath(os.path.expanduser(configured_path))
+        if os.path.exists(chosen_path):
+            return chosen_path
+        raise FileNotFoundError(
+            f"SECURELIFE_DB_PATH is set to {chosen_path}, but no file exists there. "
+            "Correct the path, or remove SECURELIFE_DB_PATH entirely to use the database in "
+            f"the repository root ({DEFAULT_DATABASE_PATH})."
+        )
+
+    if configured_path:
+        # Loud, but not fatal. The server starts and the log says exactly why the value was
+        # ignored — silence would leave a placeholder in .env looking like it had worked.
+        print(
+            f"WARNING: ignoring placeholder SECURELIFE_DB_PATH={configured_path!r}; "
+            f"using {DEFAULT_DATABASE_PATH} instead.",
+            file=sys.stderr,
+        )
+
+    if os.path.exists(DEFAULT_DATABASE_PATH):
+        return DEFAULT_DATABASE_PATH
+
     raise FileNotFoundError(
-        f"SecureLife_claims.db not found at {DATABASE_PATH}. "
+        f"SecureLife_claims.db not found at {DEFAULT_DATABASE_PATH}. "
         "Set SECURELIFE_DB_PATH to its absolute path, or place it in the repository root."
     )
+
+
+DATABASE_PATH = resolve_database_path()
 
 # Open read-write but NEVER create. Plain sqlite3.connect() creates an empty database when the
 # file is missing, which is the worst possible behaviour here: delete the claims database and
