@@ -159,8 +159,10 @@ You should see all four packages listed.
 Navigate to where your `.env` and `.pem` files live, then securely copy the `.env` file to the EC2 instance. *(Replace `<YOUR_EC2_DNS>` with your instance's Public IPv4 DNS).*
 
 ```powershell
-scp -i "securelife-mcp-keypair.pem" .env ubuntu@<YOUR_EC2_DNS>:~/SecureLife-MCP-Project/securelife_client_app/.env
+scp -i "securelife-mcp-keypair.pem" .env ubuntu@<YOUR_EC2_DNS>:~/SecureLife-MCP-Project/.env
 ```
+
+> **The repository root, not `securelife_client_app/`.** The backend loads `<repo root>/.env` explicitly, and the frontend's `load_dotenv()` searches upward from its own directory — so one file at the root serves both services. Uploading it into `securelife_client_app/` leaves the MCP server with no configuration at all.
 
 Once the transfer reaches `100%`, switch back to your **EC2 SSH terminal** and verify the file arrived and contains your real key (not the placeholder):
 
@@ -443,6 +445,34 @@ You should see Nginx on `:80`, Chainlit on `127.0.0.1:8000`, and FastMCP on `:87
 ## 🔄 Updating the App (Redeploy Workflow)
 
 After your initial deploy, to pull in new code changes from GitHub:
+
+> ### ⚠️ The claims database is tracked in git
+>
+> `SecureLife_claims.db` is committed, because it is the seed dataset a fresh clone needs.
+> On a running instance it is also the **live** database — the app writes claim statuses and
+> `claim_history` rows into this same file.
+>
+> That makes `git pull` unsafe the moment an upstream commit touches the file: git refuses to
+> overwrite your local changes, and the obvious ways out (`git checkout -- .`,
+> `git reset --hard`, `git stash drop`) all discard the audit trail this system exists to keep.
+>
+> **Before every redeploy, take a copy:**
+>
+> ```bash
+> cp ~/SecureLife-MCP-Project/SecureLife_claims.db ~/claims-backup-$(date +%F-%H%M).db
+> ```
+>
+> If `git pull` then reports a conflict on the database, keep the running one:
+>
+> ```bash
+> git checkout --ours SecureLife_claims.db && git add SecureLife_claims.db
+> ```
+>
+> For anything beyond a demo, move the database out of the repository entirely and point
+> `SECURELIFE_DB_PATH` at it — for example `/var/lib/securelife/claims.db`. Then the code and
+> the data have separate lifecycles, which is what they actually have.
+
+
 
 ```bash
 cd ~/SecureLife-MCP-Project

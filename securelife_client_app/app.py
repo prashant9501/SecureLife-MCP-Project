@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Import the compiled LangGraph workflow from our decoupled agent file
-from agent import compiled_graph
+from agent import MCPServerUnavailable, MCPToolFailed, compiled_graph
 
 @cl.on_chat_start
 async def start():
@@ -66,8 +66,15 @@ async def main(message: cl.Message):
 
                     # Custom UI formatting based on which node just finished
                     if node_name == "triage":
-                        if "error" in state_update.get("claim_record", {}):
-                            step.output = f"🛑 **Guardrail Blocked:** {state_update['claim_record']['violations']}"
+                        claim_record = state_update.get("claim_record", {})
+                        if "error" in claim_record:
+                            # Triage stops for two different reasons, and only one of them
+                            # carries `violations` — indexing it unconditionally turned an
+                            # unknown claim id into a KeyError instead of a message.
+                            violations = claim_record.get("violations")
+                            step.output = (f"🛑 **Guardrail Blocked:** {violations}"
+                                           if violations else
+                                           f"🔍 **Stopped:** {claim_record['error']}")
                             step.is_error = True
                         else:
                             # Show a snippet of the fetched data
@@ -91,8 +98,15 @@ async def main(message: cl.Message):
                                       
                     elif node_name == "compliance_auditor":
                         audit = state_update.get("audit_result", {})
-                        step.output = (f"💾 **Audit Logged:** {audit.get('audit_logged', False)}\n"
-                                       f"**Status Change:** {audit.get('prev_status')} ➡️ {audit.get('new_status')}")
+                        if audit.get("error"):
+                            # The write is the only step that can fail after a decision is
+                            # made. Reporting "Audit Logged: False" beside a green step read
+                            # as a field rather than a failure.
+                            step.output = f"❌ **Write failed:** {audit['error']}"
+                            step.is_error = True
+                        else:
+                            step.output = (f"💾 **Audit Logged:** {audit.get('audit_logged', False)}\n"
+                                           f"**Status Change:** {audit.get('prev_status')} ➡️ {audit.get('new_status')}")
                     
                     else:
                         step.output = f"Processed properties: {list(state_update.keys())}"
@@ -107,6 +121,26 @@ async def main(message: cl.Message):
                 f"### 🛑 Request Terminated by Guardrails\n"
                 f"**Reason:** {decision.get('reason')}\n"
                 f"No backend queries or updates were performed."
+            )
+        elif decision.get("action") == "NOT_FOUND":
+            # The id was well-formed but matched no row. Saying so is the whole answer — the
+            # pipeline must not present an adjudication for a claim that does not exist.
+            response_md = (
+                f"### 🔍 No Such Claim\n"
+                f"**{claim_id}** is not in the claims database.\n\n"
+                f"Nothing was adjudicated and nothing was written. "
+                f"Check the identifier and try again."
+            )
+        elif audit.get("error"):
+            # A decision was reached but nothing was persisted. Presenting the success
+            # template here showed an adjudication next to "None ➡️ None" and left the reader
+            # to infer from a `False` that the write had not happened.
+            response_md = (
+                f"### ⚠️ Decision Reached, But Not Recorded\n"
+                f"- **Claim Target:** `{claim_id}`\n"
+                f"- **Adjudication Choice:** **{decision.get('action')}**\n"
+                f"- **Write failed:** {audit['error']}\n\n"
+                f"The claim status was **not** changed and no audit row was written."
             )
         else:
             response_md = (
@@ -123,6 +157,19 @@ async def main(message: cl.Message):
 
         await cl.Message(content=response_md).send()
 
+    except MCPToolFailed as tool_failure:
+        # The server is up; a tool raised. Say that, so nobody restarts a healthy service.
+        await cl.Message(
+            content=f"### ⚠️ A claims tool failed\n\n{tool_failure}\n\n"
+                    f"The server is running — this is a fault in the request or the data, "
+                    f"not the connection."
+        ).send()
+    except MCPServerUnavailable as unreachable:
+        # The one failure a user can actually act on, so say what it is and what to do —
+        # rather than the "ExceptionGroup: unhandled errors in a TaskGroup" that anyio raises.
+        await cl.Message(
+            content=f"### 🔌 The claims server is not reachable\n\n{unreachable}"
+        ).send()
     except Exception as e:
         await cl.Message(content=f"⚠ An execution fault occurred during the network run: {str(e)}").send()
     finally:

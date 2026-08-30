@@ -1,7 +1,24 @@
-chainlit
-fastmcp
-langchain
-langchain-openai
-langgraph
-python-dotenv
-nest-asyncio
+# Pinned to the versions this application was actually verified against.
+#
+# fastmcp and mcp are young and moving quickly, and the MCP transport specification itself
+# changed within the last year: an unpinned install is a deployment that works today and
+# breaks on a rebuild you did not change. Re-pin deliberately, after testing.
+#
+# NOTE: nest-asyncio was previously listed here and has been removed. Nothing in this
+# repository imports it, and from Python 3.12 its patch leaves asyncio.current_task()
+# returning None — sniffio can then no longer identify the running async library, so every
+# httpx call (which is how the client reaches this server) raises AsyncLibraryNotFoundError.
+# If you hit an event-loop error, nest-asyncio is the cause, not the cure.
+
+chainlit==2.9.6
+fastmcp==3.3.1
+mcp==1.26.0
+langchain==1.1.0
+langchain-openai==1.1.0
+langgraph==1.0.4
+python-dotenv==1.2.1
+
+# Pulled in transitively, pinned because the server imports them directly.
+starlette==0.50.0
+uvicorn==0.40.0
+httpx==0.28.1

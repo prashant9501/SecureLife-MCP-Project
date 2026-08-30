@@ -79,20 +79,32 @@ You should now see `(.venv)` at the start of your terminal prompt.
 With your virtual environment activated, navigate to the client application folder and install the required packages.
 
 ```cmd
-cd securelife_client_app
 pip install -r requirements.txt
 
 ```
 
-Next, configure your environment variables. In the `securelife_client_app` folder, create a file named `.env` (if you haven't already) and add your OpenAI API key:
+> Run this from the **repository root** — that is where `requirements.txt` lives.
+
+Next, configure your environment variables. In the **repository root**, copy `.env.example` to `.env` and fill it in. `load_dotenv()` searches upward from the working directory, so one file at the root serves both processes:
 
 ```env
 OPENAI_API_KEY=your_openai_api_key_here
-# LANGSMITH_API_KEY=your_langsmith_api_key_here  # Optional: Uncomment if using observability
+
+# Optional — every one of these has a working default.
+SECURELIFE_DB_PATH=/absolute/path/to/SecureLife_claims.db   # default: repo root
+MCP_ENDPOINT_URL=http://127.0.0.1:8765/mcp                  # where the client looks
+HOST=127.0.0.1                                              # what the server binds
+PORT=8765
+OPENAI_MODEL=gpt-5.4
+
+# Optional: observability
+# LANGSMITH_API_KEY=your_langsmith_api_key_here
 # LANGSMITH_TRACING=true
 # LANGSMITH_PROJECT=securelife-mcp
 
 ```
+
+See `.env.example` for the annotated version.
 
 
 ---
@@ -106,13 +118,23 @@ Because this is a decoupled architecture, you must run the backend MCP server an
 This terminal will host the FastMCP server, exposing the database tools on port `8765` using the `streamable_http` transport.
 
 ```cmd
-# Ensure you are in the project root, then navigate to the server folder
-cd securelife_mcp_server
-python server.py
+python securelife_mcp_server/server.py
 
 ```
 
-*Expected Output:* `🚀 Starting SecureLife MCP Server on port 8765...`
+The server resolves its own paths, so it starts correctly from any working directory.
+
+*Expected output:*
+
+```
+Starting SecureLife MCP server on http://127.0.0.1:8765/mcp
+  database : ...\SecureLife_claims.db
+  health   : http://127.0.0.1:8765/health
+```
+
+Confirm it is actually ready — `curl http://127.0.0.1:8765/health` returns
+`{"status":"ok","claims":45}`. The route queries the database, so a 503 means the process is
+up but cannot read its data, and the body names the path it tried.
 
 ### Terminal 2: Start the Chainlit UI
 
@@ -183,4 +205,38 @@ Each guide is self-contained and covers:
 - Nginx reverse-proxy config with WebSocket upgrade headers for Chainlit streaming
 - Troubleshooting table (common `journalctl` failure modes), redeploy workflow, and optional HTTPS via Let's Encrypt
 
-> ⚠️ **Why Ubuntu 24.04 specifically?** Chainlit, FastAPI, Starlette, and LangGraph are tested against **Python 3.10–3.12**, which is the native default on 24.04. Newer Ubuntu releases ship Python 3.13/3.14, where unpinned dependencies can pull in incompatible versions of `starlette`/`anyio` and the app will crash with `anyio.NoEventLoopError`. Stick with 24.04 LTS.
+> ⚠️ **Why Ubuntu 24.04 specifically?** It ships Python 3.12, which is what this stack was verified on. None of the dependencies actually *cap* the version — every one declares `Requires-Python >=3.10` with no upper bound below 4.0 — so a newer release will install without complaint and fail later, in async code, rather than at install time. `requirements.txt` is now pinned to exact versions, which removes the resolution risk but not the interpreter one. Stick with 24.04 LTS unless you are prepared to re-test the async paths.
+---
+
+## 🔓 What Is Not Protected
+
+A known gap is an engineering decision. An unstated one is a surprise for whoever inherits
+this. Three things are true of this deployment, and none of them are bugs — they are the
+boundary of what was built:
+
+- **Nothing authenticates a caller to the MCP endpoint.** The server binds `127.0.0.1` by
+  default and nginx is the only public listener, so the port is not reachable from outside the
+  instance. Within the instance, *any* process can call `update_claim_status`. If you ever set
+  `HOST=0.0.0.0` without putting an authenticated proxy in front, you have published an
+  unauthenticated claims database to the network.
+
+- **`actor` is a string the caller chooses.** The pipeline sends `agent:chainlit_ui`, but
+  nothing verifies it. Every row in `claim_history` is therefore exactly as trustworthy as the
+  client that wrote it. The audit trail records *what happened*, not *who is accountable*;
+  real accountability needs the identity to come from a verified token, not an argument.
+
+- **The Chainlit UI itself is anonymous, and the EC2 playbooks put it on the public internet.**
+  `app.py` registers no `@cl.password_auth_callback` or `@cl.header_auth_callback`, and the
+  nginx config proxies `location /` straight through with no `auth_basic`. The security group
+  opens TCP/80 to `0.0.0.0/0`. So anyone with the address can read claim records — names,
+  cities, policy and hospital details — and can drive a real status change plus an audit row on
+  any claim id that exists. **Do not deploy this to a public address with real data.** Restrict
+  the security group to your own IP for a demo, and add Chainlit authentication before anything
+  else.
+
+- **There is no rate limiting.** One agent in a retry loop is a denial-of-service against your
+  own SQLite file.
+
+The write tool is deliberately **not** in the model's tool-selection loop — it is called from
+the compliance-auditor node only, after a decision has been made and recorded. That is a real
+control, and it is the one thing here that does constrain the model.
